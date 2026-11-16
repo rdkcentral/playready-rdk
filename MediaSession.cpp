@@ -544,10 +544,6 @@ MediaKeySession::MediaKeySession(const uint8_t *f_pbInitData, uint32_t f_cbInitD
     , m_customData(reinterpret_cast<const char*>(f_pbCDMData), f_cbCDMData)
     , m_piCallback(nullptr)
     , mSessionId(0)
-    , mInitiateChallengeGeneration(false)
-    , m_cHeaderKIDs(0)
-    , m_pdstrHeaderKIDs( nullptr )
-    , m_eHeaderVersion( DRM_HEADER_VERSION_UNKNOWN )
     , m_oBatchID( DRM_ID_EMPTY )
     , m_currentDecryptContext( nullptr )
 #ifdef USE_SVP
@@ -564,7 +560,6 @@ MediaKeySession::MediaKeySession(const uint8_t *f_pbInitData, uint32_t f_cbInitD
 {
     DRM_RESULT          dr            = DRM_SUCCESS;
     DRM_ID              oSessionID    = DRM_ID_EMPTY;
-    DRM_CONST_STRING    dstrWRMHEADER = DRM_EMPTY_DRM_STRING;
     DRM_DWORD cchEncodedSessionID = SIZEOF(m_rgchSessionID);
     PlayreadyInitDataType initDataType = PlayreadyInitDataType::PR_INIT_DATA_INVALID;
 
@@ -627,44 +622,10 @@ MediaKeySession::MediaKeySession(const uint8_t *f_pbInitData, uint32_t f_cbInitD
                             DRM_CSP_AUTODETECT_HEADER,
                             &mDrmHeader[ 0 ],
                             mDrmHeader.size()) );
-
-            mInitiateChallengeGeneration = true;
         }
         break;
         default:
-            mInitiateChallengeGeneration = false;
         break;
-    }
-
-    PR_LOG(PR_LOG_TRACE, "mInitiateChallengeGeneration[%d]", mInitiateChallengeGeneration);
-
-    if(mInitiateChallengeGeneration) {
-
-        DRM_CONST_DSTR_FROM_PB( &dstrWRMHEADER, &mDrmHeader[ 0 ], mDrmHeader.size() );
-        ChkDR( Header_GetInfo( &dstrWRMHEADER,
-                                            &m_eHeaderVersion,
-                                            &m_pdstrHeaderKIDs,
-                                            &m_cHeaderKIDs ) );
-
-        PR_LOG(PR_LOG_INFO, "m_cHeaderKIDs[%d]", m_cHeaderKIDs);
-        for( DRM_DWORD idx = 0; idx < m_cHeaderKIDs; idx++ )
-        {
-            KeyId kid , kid2;
-            DRM_DWORD cBytes = DRM_ID_SIZE;
-            DRM_DWORD cBytes2 = DRM_ID_SIZE;
-
-            DRM_RESULT dr = DRM_B64_DecodeW( &m_pdstrHeaderKIDs[ idx ], &cBytes, kid.getmBytes(), 0 );
-            if ( dr == DRM_SUCCESS )
-            {
-                kid.setKeyIdOrder(KeyId::KEYID_ORDER_GUID_LE);
-            }
-
-            DRM_RESULT dr2 = DRM_B64_DecodeW( &m_pdstrHeaderKIDs[ idx ], &cBytes2, kid2.getmBytes(), 0 );
-            if ( dr2 == DRM_SUCCESS )
-            {
-                kid2.setKeyIdOrder(KeyId::KEYID_ORDER_GUID_LE);
-            }
-        }
     }
 
     m_eKeyState = KEY_INIT;
@@ -767,18 +728,10 @@ void MediaKeySession::Run(const IMediaKeySessionCallback *f_piMediaKeySessionCal
     PR_LOG(PR_LOG_DEBUG, "entry");
 
     if (f_piMediaKeySessionCallback) {
-        PR_LOG(PR_LOG_INFO, "MediaKeySessionCallback valid. mInitiateChallengeGeneration[%d]", mInitiateChallengeGeneration);
-
         m_piCallback = const_cast<IMediaKeySessionCallback *>(f_piMediaKeySessionCallback);
 
-        if (mInitiateChallengeGeneration) {
-            PR_LOG(PR_LOG_INFO, "Call PersistentLicenseCheck...");
-            if ( CDMi_SUCCESS != PersistentLicenseCheck() ) {
-                PR_LOG(PR_LOG_INFO, "PersistentLicenseCheck failed and invoke playreadyGenerateKeyRequest");
-                playreadyGenerateKeyRequest();
-            } else {
-                PR_LOG(PR_LOG_INFO, "PersistentLicenseCheck is success");
-            }
+        if (!mDrmHeader.empty()) {
+            playreadyGenerateKeyRequest();
         }
     } else {
         m_piCallback = nullptr;
@@ -1050,96 +1003,6 @@ ErrorExit:
     }
 
     return dr;
-}
-
-CDMi_RESULT MediaKeySession::PersistentLicenseCheck() {
-    SafeCriticalSection systemLock(drmAppContextMutex_);
-#ifdef NO_PERSISTENT_LICENSE_CHECK
-    // DELIA-51437: The Webkit EME implementation used by OTT apps
-    // such as Amazon and YouTube fails when the key is usable from
-    // just the init data.  Webkit is expecting a license request
-    // message and the lack of this message prevents the session from
-    // loading correctly.
-    //
-    // The EME concept of a persistent session uses the Session Id to
-    // reload a session, not the raw Key ID.  We do not current
-    // support that type of session in the OCDM.  Apps wishing to use
-    // persistent keys should directly link to PR4 or the OCDM should
-    // be rewritten to use PR4's CDMI API
-    // (modules/cdmi/real/drmcdmireal.c).
-    PR_LOG(PR_LOG_DEBUG, "PersistentLicenseCheck: not supported");
-    return CDMi_S_FALSE;
-#else
-    DRM_RESULT dr = DRM_SUCCESS;
-    DRM_CONTENT_SET_PROPERTY eContentPropertyType = DRM_CSP_HEADER_NOT_SET;
-
-    if ( !mDrmHeader.size() ) {
-        fprintf(stderr, "[%s:%d] mDrmHeader not set",__FUNCTION__,__LINE__);
-        return CDMi_FAIL;
-    }
-    if ( m_pdstrHeaderKIDs == NULL || m_cHeaderKIDs == 0 ){
-        fprintf(stderr, "[%s:%d] key ids not set",__FUNCTION__,__LINE__);
-        return CDMi_FAIL;
-    }
-
-    if ( m_eHeaderVersion == DRM_HEADER_VERSION_4_2 )
-        eContentPropertyType = DRM_CSP_V4_2_HEADER;
-    else if ( m_eHeaderVersion == DRM_HEADER_VERSION_4_3 )
-        eContentPropertyType = DRM_CSP_V4_3_HEADER;
-    else{
-        eContentPropertyType = DRM_CSP_AUTODETECT_HEADER;
-    }
-
-    for( DRM_DWORD idx = 0; idx < m_cHeaderKIDs; idx++ ){
-
-        KeyId keyId;
-        keyId.keyDecode(m_pdstrHeaderKIDs[ idx ]);
-        keyId.setKeyIdOrder(KeyId::KEYID_ORDER_GUID_LE);
-
-        DECRYPT_CONTEXT decryptContext;
-
-        if ( CDMi_SUCCESS != SetKeyIdProperty( m_pdstrHeaderKIDs[idx].pwszString,
-                m_pdstrHeaderKIDs[idx].cchString ) ) {
-            fprintf(stderr, "[%s:%d] SetKeyIdProperty failed. %s",__FUNCTION__,__LINE__,printGuid(keyId));
-            ChkDR( DRM_E_FAIL );
-        }
-
-        decryptContext = NEW_DECRYPT_CONTEXT();
-
-        dr = ReaderBind(
-                    g_rgpdstrRights,
-                    NO_OF(g_rgpdstrRights),
-                    _PolicyCallback,
-                    &m_playreadyLevels,
-                    &(decryptContext->oDrmDecryptContext) );
-        if ( DRM_FAILED( dr ) ){
-            ChkDR( dr );
-        }
-
-        decryptContext->keyId = keyId;
-        m_DecryptContextVector.push_back(decryptContext);
-    }
-
-ErrorExit:
-
-    if ( DRM_FAILED( dr ) ){
-        CloseDecryptContexts();
-        return CDMi_FAIL;
-    }
-
-    if ( m_piCallback )
-    {
-        for (DECRYPT_CONTEXT &p : m_DecryptContextVector)
-        {
-            m_piCallback->OnKeyStatusUpdate(MapDrToKeyMessage( dr ), (const uint8_t *)p->keyId.getmBytes(), DRM_ID_SIZE);
-        }
-        m_piCallback->OnKeyStatusesUpdated();
-    }
-
-    m_eKeyState = KEY_READY;
-
-    return CDMi_SUCCESS;
-#endif
 }
 
 // Allow persistent PlayReady licenses to be used in a temporary
@@ -1471,8 +1334,6 @@ CDMi_RESULT MediaKeySession::Close(void) {
         DeleteTemporaryPersistentLicenses();
 
         mDrmHeader.clear();
-
-        SAFE_OEM_FREE(m_pdstrHeaderKIDs);
 
         m_eKeyState = KEY_CLOSED;
     }
