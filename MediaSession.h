@@ -264,7 +264,7 @@ private:
     };
 public:
 
-    MediaKeySession(const uint8_t *f_pbInitData, uint32_t f_cbInitData, const uint8_t *f_pbCDMData, uint32_t f_cbCDMData, DRM_APP_CONTEXT *poAppContext, const std::string &keySystem);
+    MediaKeySession(const uint8_t *f_pbInitData, uint32_t f_cbInitData, const uint8_t *f_pbCDMData, uint32_t f_cbCDMData, DRM_APP_CONTEXT *poAppContext, const std::string &keySystem, int32_t licenseType, const std::string &persistentSessionsLocation, std::map<std::string, std::string> &persistentSessionsMap);
     ~MediaKeySession();
 
     bool playreadyGenerateKeyRequest();
@@ -355,7 +355,7 @@ private:
     DRM_CONST_STRING *m_pdstrHeaderKIDs;
     eDRM_HEADER_VERSION m_eHeaderVersion;
     DRM_ID m_oBatchID;
-    std::vector<std::pair<DRM_ID, DRM_ID>> m_oPersistentLicenses;
+    std::vector<std::vector<uint8_t>> m_oPersistentLicenses;
     DECRYPT_CONTEXT m_currentDecryptContext;
     SecureBufferInfo m_stSecureBuffInfo = {0};
 #ifdef USE_SVP
@@ -385,7 +385,11 @@ private:
     void CloseDecryptContexts();
     void DeleteInMemoryLicenses();
     void SaveTemporaryPersistentLicenses(const DRM_LICENSE_RESPONSE* f_poLicenseResponse);
-    void DeleteTemporaryPersistentLicenses();
+    void DeletePersistentLicenses(bool forceRemove);
+    void AddPersistentSessionRecord(const std::string &sessionId, const std::string &header);
+    void RemovePersistentSessionRecord(const std::string &sessionId);
+    CDMi_RESULT CleanUpResources(bool forceRemove);
+    std::string GetHeaderBySessionId(const std::string &sessionId);
     const char* printGuid(KeyId &keyId);
     const char* printUuid(KeyId &keyId);    
 
@@ -395,6 +399,9 @@ protected:
     DRM_BYTE *m_pbPROpaqueBuf;
     DRM_DWORD m_cbPROpaqueBuf;
     std::string m_keySystem;
+    std::string m_persistentSessionsLocation;
+    std::map<std::string, std::string> &m_persistentSessionsMap;
+    int32_t m_licenseType;
     bool m_decryptInited;
     bool m_bDRMInitializedLocally;
 };

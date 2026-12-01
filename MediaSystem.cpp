@@ -29,6 +29,7 @@
 #include <drmint64.h>
 #include <unordered_map>
 #include <plugins/plugins.h>
+#include <fstream>
 
 #define CLEAN_ON_INIT 1
 
@@ -56,10 +57,13 @@ struct KeySystemCtx
     DRM_APP_CONTEXT drmAppctx{};
     DRM_BYTE *pbRevocationBuffer{};
     std::string storeLocation;
+    std::string persistentSessionsLocation;
+    std::map<std::string, std::string> persistentSessionsMap;
     int32_t refCount{};
 };
 
 constexpr const char *kDrmStoreFileName = "drmstore";
+constexpr const char *kPersistentSessionsFileName = "persistent_sessions";
 
 WPEFramework::Core::CriticalSection drmAppContextMutex_;
 
@@ -316,7 +320,7 @@ public:
             return CDMi_FAIL;
         }
 
-        *f_ppiMediaKeySession = new CDMi::MediaKeySession(f_pbInitData, f_cbInitData, f_pbCDMData, f_cbCDMData, &keySystemCtx->drmAppctx, keySystem);
+        *f_ppiMediaKeySession = new CDMi::MediaKeySession(f_pbInitData, f_cbInitData, f_pbCDMData, f_cbCDMData, &keySystemCtx->drmAppctx, keySystem, licenseType, keySystemCtx->persistentSessionsLocation, keySystemCtx->persistentSessionsMap);
 
         /* Store the MediaKeySession with random generated SessionId */
         do {
@@ -1057,6 +1061,27 @@ public:
         return ret;
     }
 
+    void LoadPersistentSessions(const std::string &filePath, std::map<std::string, std::string> &persistentSessionsMap)
+    {
+        std::ifstream file(filePath);
+        if (file.is_open()) {
+            std::string line;
+            while (std::getline(file, line)) {
+                size_t delimiter = line.find('|');
+                if (delimiter == std::string::npos) {
+                    continue;
+                }
+
+                std::string sessionId = line.substr(0, delimiter);
+                std::string header = line.substr(delimiter + 1);
+                if (!sessionId.empty() && !header.empty()) {
+                    persistentSessionsMap.emplace(std::move(sessionId), std::move(header));
+                }
+            }
+            file.close();
+        }
+    }
+
     void Initialize(const WPEFramework::PluginHost::IShell *service, const std::string &configline)
     {
         InitializeLogLevel();
@@ -1086,6 +1111,9 @@ public:
                 const std::string basePath = (hasTrailingSlash ? m_readDir : m_readDir + '/') + designator + '/';
                 WPEFramework::Core::Directory(basePath.c_str()).CreatePath();
                 ctx.first->second.storeLocation = basePath + kDrmStoreFileName;
+                ctx.first->second.persistentSessionsLocation = basePath + kPersistentSessionsFileName;
+                LoadPersistentSessions(ctx.first->second.persistentSessionsLocation, ctx.first->second.persistentSessionsMap);
+                PR_LOG(PR_LOG_DEBUG, "Persistent sessions count [%zu] for key system [%s]", ctx.first->second.persistentSessionsMap.size(), designator.c_str());
             }
         }
 

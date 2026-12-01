@@ -3,6 +3,7 @@
  * following copyright and licenses apply:
  *
  * Copyright (c) 2025 RDK Management
+ * Copyright 2026 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -63,6 +64,27 @@ std::string convertToBase64(const std::vector<uint8_t>& data) {
     if (valb > -6) out.push_back(lookup[((val << (8 - (valb + 8))) >> 2) & 0x3F]);
     while (out.size() % 4) out.push_back('=');
     return out;
+}
+
+std::string convertFromBase64(const std::string& encoded) {
+    static const std::string lookup = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string decoded;
+    decoded.reserve((encoded.size() * 3) / 4);
+    int val = 0, valb = -8;
+    for (unsigned char c : encoded) {
+        if (c == '=')
+            break;
+        size_t index = lookup.find(c);
+        if (index == std::string::npos)
+            continue;
+        val = (val << 6) | static_cast<int>(index);
+        valb += 6;
+        if (valb >= 0) {
+            decoded.push_back(static_cast<char>((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+    return decoded;
 }
 
 uint32_t MediaKeySession::GetSessionIdExt() const
