@@ -3,6 +3,7 @@
  * following copyright and licenses apply:
  *
  * Copyright (c) 2025 RDK Management
+ * Copyright 2026 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -48,27 +49,53 @@ std::map<KeyId, DECRYPT_CONTEXT> mBindMap;
 static const DRM_CONST_STRING* RIGHTS[] = { &PLAY_RIGHT };
 
 std::string convertToBase64(const std::vector<uint8_t>& data) {
-    static const char lookup[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((data.size() + 2) / 3) * 4);
-    int val = 0, valb = -6;
-    for (uint8_t c : data) {
-        val = (val << 8) + c;
-        valb += 8;
-        while (valb >= 0) {
-            out.push_back(lookup[(val >> valb) & 0x3F]);
-            valb -= 6;
+    std::string base64Header;
+    DRM_DWORD cchBase64 = CCH_BASE64_EQUIV(data.size());
+    std::vector<DRM_CHAR> base64Buffer(cchBase64 + 1, '\0');
+    DRM_RESULT dr = DRM_B64_EncodeA(data.data(),
+                            static_cast<DRM_DWORD>(data.size()),
+                            base64Buffer.data(),
+                            &cchBase64,
+                            0);
+    if (!DRM_FAILED(dr)) {
+        base64Header.assign(base64Buffer.data(), cchBase64);
+    }
+    return base64Header;
+}
+
+std::string convertFromBase64(const std::string& encoded) {
+    std::string decoded;
+    DRM_SUBSTRING dasstrSrc = { 0 };
+    dasstrSrc.m_ich = 0;
+    dasstrSrc.m_cch = static_cast<DRM_DWORD>(encoded.size());
+
+    DRM_DWORD cbDecoded = 0;
+
+    DRM_RESULT dr = DRM_B64_DecodeA(encoded.c_str(),
+                            &dasstrSrc,
+                            &cbDecoded,
+                            nullptr,
+                            0);
+
+    if (dr == DRM_E_BUFFERTOOSMALL)
+    {
+        decoded.resize(cbDecoded);
+        dr = DRM_B64_DecodeA(encoded.c_str(),
+                            &dasstrSrc,
+                            &cbDecoded,
+                            reinterpret_cast<DRM_BYTE*>(&decoded[0]),
+                            0);
+        if (!DRM_FAILED(dr))
+        {
+            decoded.resize(cbDecoded);
         }
     }
-    if (valb > -6) out.push_back(lookup[((val << (8 - (valb + 8))) >> 2) & 0x3F]);
-    while (out.size() % 4) out.push_back('=');
-    return out;
+    return decoded;
 }
 
 uint32_t MediaKeySession::GetSessionIdExt() const
 {
-    PR_LOG(PR_LOG_DEBUG, "Get mSessionId[%d]", mSessionId);
-    return mSessionId;
+    return 0;
 }
 
 CDMi_RESULT MediaKeySession::SetDrmHeader(const uint8_t drmHeader[], uint32_t drmHeaderLength)
