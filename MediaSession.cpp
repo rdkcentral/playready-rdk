@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2025 RDK Management
+ * Copyright 2026 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,15 +24,13 @@
 #include <vector>
 #include <sys/utsname.h>
 #include <drmresults.h>
+#include <fstream>
 
 #ifdef USE_SVP
 #include "gst_svp_meta.h"
 #endif
 
 extern WPEFramework::Core::CriticalSection drmAppContextMutex_;
-extern DRM_CONST_STRING g_dstrCDMDrmStoreName;
-
-#define NYI_KEYSYSTEM "keysystem-placeholder"
 
 #ifdef DRM_WCHAR_CAST
 #define WCHAR_CAST DRM_WCHAR_CAST
@@ -217,6 +216,7 @@ WPEFramework::Core::CriticalSection prSessionMutex_;
 DRM_DWORD CPRDrmPlatform::m_dwInitRefCount = 0;
 
 extern std::string convertToBase64(const std::vector<uint8_t>& data);
+extern std::string convertFromBase64(const std::string &encoded);
 
 static bool IsPlayReadyHeader(const std::string& data)
 {
@@ -538,30 +538,15 @@ ErrorExit:
     return dr;
 }
 
-PlayreadySession::PlayreadySession() 
-    : m_poAppContext(nullptr)
-    , m_pbPROpaqueBuf(nullptr)
-    , m_cbPROpaqueBuf(0)
-    , m_bInitCalled(false)
-{
-    PR_LOG(PR_LOG_TRACE, "success");
-}
-
-PlayreadySession::~PlayreadySession()
-{
-    PR_LOG(PR_LOG_TRACE, "success");
-}
-
-MediaKeySession::MediaKeySession(const uint8_t *f_pbInitData, uint32_t f_cbInitData, const uint8_t *f_pbCDMData, uint32_t f_cbCDMData, DRM_APP_CONTEXT * poAppContext, bool initiateChallengeGeneration /* = false */)
-    : m_pbRevocationBuffer(nullptr)
-    , m_eKeyState(KEY_CLOSED)
+MediaKeySession::MediaKeySession(const uint8_t *f_pbInitData, uint32_t f_cbInitData, const uint8_t *f_pbCDMData, uint32_t f_cbCDMData, DRM_APP_CONTEXT *poAppContext, const std::string &keySystem, int32_t licenseType, const std::string &persistentSessionsLocation, std::map<std::string, std::string> &persistentSessionsMap)
+    : m_eKeyState(KEY_CLOSED)
     , m_pbChallenge(nullptr)
     , m_cbChallenge(0)
     , m_pchSilentURL(nullptr) 
     , m_customData(reinterpret_cast<const char*>(f_pbCDMData), f_cbCDMData)
     , m_piCallback(nullptr)
     , mSessionId(0)
-    , mInitiateChallengeGeneration(initiateChallengeGeneration)
+    , mInitiateChallengeGeneration(false)
     , m_cHeaderKIDs(0)
     , m_pdstrHeaderKIDs( nullptr )
     , m_eHeaderVersion( DRM_HEADER_VERSION_UNKNOWN )
@@ -573,6 +558,12 @@ MediaKeySession::MediaKeySession(const uint8_t *f_pbInitData, uint32_t f_cbInitD
 #endif
     , m_fCommit(FALSE)
     , m_poAppContext(poAppContext)
+    , m_pbPROpaqueBuf(nullptr)
+    , m_cbPROpaqueBuf(0)
+    , m_keySystem(keySystem)
+    , m_licenseType(licenseType)
+    , m_persistentSessionsLocation(persistentSessionsLocation)
+    , m_persistentSessionsMap(persistentSessionsMap)
     , m_decryptInited(false)
     , m_bDRMInitializedLocally(false)
 {
@@ -599,6 +590,11 @@ MediaKeySession::MediaKeySession(const uint8_t *f_pbInitData, uint32_t f_cbInitD
 
     std::string initData(reinterpret_cast<const char*>(f_pbInitData), f_cbInitData);
     std::string playreadyInitData;
+    std::string cdmData;
+    if (f_pbCDMData != nullptr && f_cbCDMData > 0 && m_licenseType == PersistentLicense) {
+        cdmData.assign(reinterpret_cast<const char*>(f_pbCDMData), f_cbCDMData);
+        PR_LOG(PR_LOG_DEBUG, "Session ID from CDM Data [%s]", cdmData.c_str());
+    }
     SafeCriticalSection systemLock(drmAppContextMutex_);
 
     ChkBOOL(m_eKeyState == KEY_CLOSED, DRM_E_INVALIDARG);
@@ -611,23 +607,19 @@ MediaKeySession::MediaKeySession(const uint8_t *f_pbInitData, uint32_t f_cbInitD
         goto ErrorExit;
     }
 
-    if (DRM_REVOCATION_IsRevocationSupported()) {
-        PR_LOG(PR_LOG_INFO, "DRM Revocation is Supported");
-        ChkMem(m_pbRevocationBuffer = (DRM_BYTE *)Oem_MemAlloc(REVOCATION_BUFFER_SIZE));
-
-        ChkDR(Drm_Revocation_SetBuffer(m_poAppContext,
-                                    m_pbRevocationBuffer,
-                                    REVOCATION_BUFFER_SIZE));
-    }
-        
-    ChkDR(Oem_Random_GetBytes(nullptr, (DRM_BYTE *)&oSessionID, SIZEOF(oSessionID)));
     ZEROMEM(m_rgchSessionID, SIZEOF(m_rgchSessionID));
-
-    ChkDR(DRM_B64_EncodeA((DRM_BYTE *)&oSessionID,
-                            SIZEOF(oSessionID),
-                        m_rgchSessionID,
-                        &cchEncodedSessionID,
-                        0));
+    if (cdmData.empty()) {
+        PR_LOG(PR_LOG_DEBUG, "CDM Data is empty, generating session id");
+        ChkDR(Oem_Random_GetBytes(nullptr, (DRM_BYTE *)&oSessionID, SIZEOF(oSessionID)));
+        ChkDR(DRM_B64_EncodeA((DRM_BYTE *)&oSessionID,
+                                SIZEOF(oSessionID),
+                            m_rgchSessionID,
+                            &cchEncodedSessionID,
+                            0));
+    } else {
+        ChkBOOL(cdmData.size() < SIZEOF(m_rgchSessionID), DRM_E_INVALIDARG);
+        memcpy(m_rgchSessionID, cdmData.data(), cdmData.size());
+    }
 
     initDataType = parsePlayreadyInitializationData(initData, &playreadyInitData);
     PR_LOG(PR_LOG_INFO, "initDataType[%u]", initDataType);
@@ -730,7 +722,7 @@ const char *MediaKeySession::GetSessionId(void) const {
 }
 
 const char *MediaKeySession::GetKeySystem(void) const {
-  return NYI_KEYSYSTEM;
+    return m_keySystem.c_str();
 }
 
 DRM_RESULT DRM_CALL MediaKeySession::_PolicyCallback(
@@ -794,13 +786,7 @@ void MediaKeySession::Run(const IMediaKeySessionCallback *f_piMediaKeySessionCal
         m_piCallback = const_cast<IMediaKeySessionCallback *>(f_piMediaKeySessionCallback);
 
         if (mInitiateChallengeGeneration) {
-            PR_LOG(PR_LOG_INFO, "Call PersistentLicenseCheck...");
-            if ( CDMi_SUCCESS != PersistentLicenseCheck() ) {
-                PR_LOG(PR_LOG_INFO, "PersistentLicenseCheck failed and invoke playreadyGenerateKeyRequest");
-                playreadyGenerateKeyRequest();
-            } else {
-                PR_LOG(PR_LOG_INFO, "PersistentLicenseCheck is success");
-            }
+            playreadyGenerateKeyRequest();
         }
     } else {
         m_piCallback = nullptr;
@@ -926,9 +912,150 @@ ErrorExit:
   return ( dr == DRM_SUCCESS );
 }
 
+void MediaKeySession::AddPersistentSessionRecord(const std::string &sessionId, const std::string &header) {
+    std::ofstream file(m_persistentSessionsLocation, std::ios::out | std::ios::app);
+    if (file.is_open()){
+        file << sessionId << "|" << header << "\n";
+        file.flush();
+        bool success = file.good();
+        file.close();
+        success = success && !file.fail();
+
+        if (success) {
+            m_persistentSessionsMap.emplace(sessionId, header);
+        } else {
+            PR_LOG(PR_LOG_ERROR, "Failed to update persistent session record in the file");
+        }
+    } else {
+        PR_LOG(PR_LOG_ERROR, "Failed to open file for writing");
+    }
+}
+
+void MediaKeySession::RemovePersistentSessionRecord(const std::string &sessionId) {
+    auto it = m_persistentSessionsMap.find(sessionId);
+    if (it != m_persistentSessionsMap.end()) {
+        std::string oldHeader = it->second;
+        const std::string tempFile = m_persistentSessionsLocation + ".tmp";
+        std::ofstream file(tempFile, std::ios::trunc);
+        if (file.is_open()) {
+            m_persistentSessionsMap.erase(it);
+            for (const auto &entry : m_persistentSessionsMap) {
+                file << entry.first << "|" << entry.second << "\n";
+            }
+
+            file.flush();
+            bool success = file.good();
+            file.close();
+
+            success = success && !file.fail();
+            if (success) {
+                success = (std::rename(tempFile.c_str(), m_persistentSessionsLocation.c_str()) == 0);
+            }
+
+            if (!success) {
+                std::remove(tempFile.c_str());
+                PR_LOG(PR_LOG_ERROR, "Failed to remove persistent session record from the file");
+                m_persistentSessionsMap[sessionId] = oldHeader;
+            }
+        } else {
+            PR_LOG(PR_LOG_ERROR, "Failed to open temporary file for removal");
+        }
+    }
+}
+
+std::string MediaKeySession::GetHeaderBySessionId(const std::string &sessionId) {
+    std::string header;
+    auto it = m_persistentSessionsMap.find(sessionId);
+    if (it != m_persistentSessionsMap.end()) {
+        header = it->second;
+    }
+    return header;
+}
+
 CDMi_RESULT MediaKeySession::Load(void) {
-  PR_LOG(PR_LOG_DEBUG, "Not implemented");
-  return CDMi_S_FALSE;
+    SafeCriticalSection systemLock(drmAppContextMutex_);
+    PR_LOG(PR_LOG_DEBUG, "entry Loading session with ID: %s", m_rgchSessionID);
+    std::string headerBase64 = GetHeaderBySessionId(m_rgchSessionID);
+    if (headerBase64.empty()) {
+        PR_LOG(PR_LOG_ERROR, "Failed to get header for session ID: %s", m_rgchSessionID);
+        return CDMi_FAIL;
+    }
+
+    std::string header = convertFromBase64(headerBase64);
+    DRM_RESULT dr = DRM_SUCCESS;
+    CDMi_RESULT cdmiResult = CDMi_SUCCESS;
+
+    mDrmHeader.resize( header.size() );
+    ::memcpy( &mDrmHeader[ 0 ], reinterpret_cast<const DRM_BYTE*>(header.data()), header.size() );
+
+    dr = Drm_Content_SetProperty(m_poAppContext,
+                    DRM_CSP_AUTODETECT_HEADER,
+                    &mDrmHeader[ 0 ],
+                    mDrmHeader.size());
+
+    if (dr == DRM_SUCCESS) {
+        DRM_CONST_STRING dstrWRMHEADER = DRM_EMPTY_DRM_STRING;
+        SAFE_OEM_FREE(m_pdstrHeaderKIDs); m_cHeaderKIDs = 0;
+        DRM_CONST_DSTR_FROM_PB(&dstrWRMHEADER, &mDrmHeader[0], mDrmHeader.size());
+        ChkDR(Header_GetInfo(&dstrWRMHEADER, &m_eHeaderVersion, &m_pdstrHeaderKIDs, &m_cHeaderKIDs));
+        for (DRM_DWORD idx = 0; idx < m_cHeaderKIDs; idx++) {
+            KeyId kid;
+            DRM_DWORD cBytes = DRM_ID_SIZE;
+            DRM_RESULT dr = DRM_B64_DecodeW( &m_pdstrHeaderKIDs[ idx ], &cBytes, kid.getmBytes(), 0 );
+            if (dr == DRM_SUCCESS) {
+                kid.setKeyIdOrder(KeyId::KEYID_ORDER_GUID_LE);
+                m_oPersistentLicenses.emplace_back(kid.getmBytes(), kid.getmBytes() + DRM_ID_SIZE);
+
+                DECRYPT_CONTEXT decryptContext = NEW_DECRYPT_CONTEXT();
+                dr = ReaderBind(g_rgpdstrRights,
+                                NO_OF(g_rgpdstrRights),
+                                _PolicyCallback,
+                                &m_playreadyLevels,
+                                &(decryptContext->oDrmDecryptContext) );
+
+                if (dr == DRM_SUCCESS) {
+                    dr = Drm_Reader_Commit(m_poAppContext, _PolicyCallback, &m_playreadyLevels);
+                    if (DRM_FAILED(dr)) {
+                        PR_LOG(PR_LOG_ERROR, "Drm_Reader_Commit failed. 0x%X - %s",dr,DRM_ERR_NAME(dr));
+                        goto ErrorExit;
+                    }
+                    PR_LOG(PR_LOG_DEBUG, "ReaderBind success");
+                    decryptContext->keyId = kid;
+                    m_DecryptContextVector.push_back(decryptContext);
+
+                    if (m_cHeaderKIDs == 1) {
+                        m_currentDecryptContext = decryptContext;
+                    }
+
+                    m_eKeyState = KEY_READY;
+
+                    if (m_piCallback) {
+                        m_piCallback->OnKeyStatusUpdate(MapDrToKeyMessage(dr), decryptContext->keyId.getmBytes(), DRM_ID_SIZE);
+                    }
+                } else {
+                    PR_LOG(PR_LOG_ERROR, "ReaderBind failed. 0x%X - %s", dr, DRM_ERR_NAME(dr));
+                    if (dr == DRM_E_LICENSE_EXPIRED || dr == DRM_E_LICENSE_REALTIME_EXPIRED) {
+                        PR_LOG(PR_LOG_WARN, "License expired!");
+                        RemovePersistentSessionRecord(m_rgchSessionID);
+                        if (m_piCallback) {
+                            m_piCallback->OnKeyStatusUpdate(MapDrToKeyMessage(dr), decryptContext->keyId.getmBytes(), DRM_ID_SIZE);
+                        }
+                    }
+                    goto ErrorExit;
+                }
+            }
+        }
+    } else {
+        PR_LOG(PR_LOG_ERROR, "Drm_Content_SetProperty DRM_CSP_SELECT_KID failed. 0x%X - %s",dr,DRM_ERR_NAME(dr));
+    }
+
+ErrorExit:
+    if (DRM_FAILED(dr)) {
+        PR_LOG(PR_LOG_ERROR, "Load failed 0x%X - %s", dr, DRM_ERR_NAME(dr));
+        RemovePersistentSessionRecord(m_rgchSessionID);
+        cdmiResult = CDMi_FAIL;
+    }
+    return cdmiResult;
 }
 
 /*Set KeyId property which will be used by the Reader_Bind during license searching*/
@@ -1003,6 +1130,12 @@ DRM_RESULT MediaKeySession::ProcessLicenseResponse(
                 f_pLiceneResponse );
     }
 
+    PR_LOG(PR_LOG_DEBUG, "response has PersistentLicenses[%d]", f_pLiceneResponse->m_fHasPersistentLicenses);
+
+    if (f_pLiceneResponse->m_fHasPersistentLicenses && m_licenseType == PersistentLicense) {
+        AddPersistentSessionRecord(m_rgchSessionID, convertToBase64(mDrmHeader));
+    }
+
     PR_LOG(PR_LOG_DEBUG, "result: 0x%X - %s",dr,DRM_ERR_NAME(dr));
     return dr;
 }
@@ -1074,96 +1207,6 @@ ErrorExit:
     return dr;
 }
 
-CDMi_RESULT MediaKeySession::PersistentLicenseCheck() {
-    SafeCriticalSection systemLock(drmAppContextMutex_);
-#ifdef NO_PERSISTENT_LICENSE_CHECK
-    // DELIA-51437: The Webkit EME implementation used by OTT apps
-    // such as Amazon and YouTube fails when the key is usable from
-    // just the init data.  Webkit is expecting a license request
-    // message and the lack of this message prevents the session from
-    // loading correctly.
-    //
-    // The EME concept of a persistent session uses the Session Id to
-    // reload a session, not the raw Key ID.  We do not current
-    // support that type of session in the OCDM.  Apps wishing to use
-    // persistent keys should directly link to PR4 or the OCDM should
-    // be rewritten to use PR4's CDMI API
-    // (modules/cdmi/real/drmcdmireal.c).
-    PR_LOG(PR_LOG_DEBUG, "PersistentLicenseCheck: not supported");
-    return CDMi_S_FALSE;
-#else
-    DRM_RESULT dr = DRM_SUCCESS;
-    DRM_CONTENT_SET_PROPERTY eContentPropertyType = DRM_CSP_HEADER_NOT_SET;
-
-    if ( !mDrmHeader.size() ) {
-        fprintf(stderr, "[%s:%d] mDrmHeader not set",__FUNCTION__,__LINE__);
-        return CDMi_FAIL;
-    }
-    if ( m_pdstrHeaderKIDs == NULL || m_cHeaderKIDs == 0 ){
-        fprintf(stderr, "[%s:%d] key ids not set",__FUNCTION__,__LINE__);
-        return CDMi_FAIL;
-    }
-
-    if ( m_eHeaderVersion == DRM_HEADER_VERSION_4_2 )
-        eContentPropertyType = DRM_CSP_V4_2_HEADER;
-    else if ( m_eHeaderVersion == DRM_HEADER_VERSION_4_3 )
-        eContentPropertyType = DRM_CSP_V4_3_HEADER;
-    else{
-        eContentPropertyType = DRM_CSP_AUTODETECT_HEADER;
-    }
-
-    for( DRM_DWORD idx = 0; idx < m_cHeaderKIDs; idx++ ){
-
-        KeyId keyId;
-        keyId.keyDecode(m_pdstrHeaderKIDs[ idx ]);
-        keyId.setKeyIdOrder(KeyId::KEYID_ORDER_GUID_LE);
-
-        DECRYPT_CONTEXT decryptContext;
-
-        if ( CDMi_SUCCESS != SetKeyIdProperty( m_pdstrHeaderKIDs[idx].pwszString,
-                m_pdstrHeaderKIDs[idx].cchString ) ) {
-            fprintf(stderr, "[%s:%d] SetKeyIdProperty failed. %s",__FUNCTION__,__LINE__,printGuid(keyId));
-            ChkDR( DRM_E_FAIL );
-        }
-
-        decryptContext = NEW_DECRYPT_CONTEXT();
-
-        dr = ReaderBind(
-                    g_rgpdstrRights,
-                    NO_OF(g_rgpdstrRights),
-                    _PolicyCallback,
-                    &m_playreadyLevels,
-                    &(decryptContext->oDrmDecryptContext) );
-        if ( DRM_FAILED( dr ) ){
-            ChkDR( dr );
-        }
-
-        decryptContext->keyId = keyId;
-        m_DecryptContextVector.push_back(decryptContext);
-    }
-
-ErrorExit:
-
-    if ( DRM_FAILED( dr ) ){
-        CloseDecryptContexts();
-        return CDMi_FAIL;
-    }
-
-    if ( m_piCallback )
-    {
-        for (DECRYPT_CONTEXT &p : m_DecryptContextVector)
-        {
-            m_piCallback->OnKeyStatusUpdate(MapDrToKeyMessage( dr ), (const uint8_t *)p->keyId.getmBytes(), DRM_ID_SIZE);
-        }
-        m_piCallback->OnKeyStatusesUpdated();
-    }
-
-    m_eKeyState = KEY_READY;
-
-    return CDMi_SUCCESS;
-#endif
-}
-
 // Allow persistent PlayReady licenses to be used in a temporary
 // session.
 //
@@ -1202,7 +1245,7 @@ void MediaKeySession::SaveTemporaryPersistentLicenses(const DRM_LICENSE_RESPONSE
                 ? &f_poLicenseResponse->m_pAcks[ i ] : &f_poLicenseResponse->m_rgoAcks[ i ];
 
             if ( DRM_SUCCEEDED( pLicenseAck->m_dwResult ) ) {
-                m_oPersistentLicenses.emplace_back(pLicenseAck->m_oKID, pLicenseAck->m_oLID);
+                m_oPersistentLicenses.emplace_back(pLicenseAck->m_oKID.rgb, pLicenseAck->m_oKID.rgb + DRM_ID_SIZE);
             }
         }
 
@@ -1213,18 +1256,22 @@ void MediaKeySession::SaveTemporaryPersistentLicenses(const DRM_LICENSE_RESPONSE
     return;
 }
 
-void MediaKeySession::DeleteTemporaryPersistentLicenses() {
+void MediaKeySession::DeletePersistentLicenses(bool forceRemove) {
     DRM_RESULT dr = DRM_SUCCESS;
     DRM_CONST_STRING          dstrKID              = DRM_EMPTY_DRM_STRING;
-    DRM_CONST_STRING          dstrLID              = DRM_EMPTY_DRM_STRING;
     DRM_DWORD                 cbstrKID             = 0;
     DRM_DWORD cLicDeleted = 0;
 
-    PR_LOG(PR_LOG_DEBUG, "entry");
+    PR_LOG(PR_LOG_DEBUG, "entry m_oPersistentLicenses.size[%d], LicenseType[%d], forceRemove[%d]", m_oPersistentLicenses.size(), m_licenseType, forceRemove);
 
     if(m_oPersistentLicenses.empty()) {
         PR_LOG(PR_LOG_DEBUG, "There is no persistentLicenses");
         goto ErrorExit;
+    }
+
+    if (m_licenseType != Temporary && !forceRemove) {
+        PR_LOG(PR_LOG_DEBUG, "Skipping persistent license deletion");
+        return;
     }
 
     /* Allocate strKID buffer */
@@ -1232,31 +1279,14 @@ void MediaKeySession::DeleteTemporaryPersistentLicenses() {
     ChkMem( dstrKID.pwszString = (DRM_WCHAR *) Oem_MemAlloc( cbstrKID ) );
     dstrKID.cchString = CCH_BASE64_EQUIV( sizeof( DRM_ID ) );
 
-    ChkMem( dstrLID.pwszString = (DRM_WCHAR *) Oem_MemAlloc( cbstrKID ) );
-    dstrLID.cchString = CCH_BASE64_EQUIV( sizeof( DRM_ID ) );
-
-    for (const auto& pair: m_oPersistentLicenses) {
-
+    for (const auto& kid: m_oPersistentLicenses) {
         /* Convert KID to string */
         dr = DRM_B64_EncodeW(
-            (DRM_BYTE*)&pair.first,
+            kid.data(),
             sizeof( DRM_ID ),
             (DRM_WCHAR*)dstrKID.pwszString,
             &dstrKID.cchString,
-            DRM_BASE64_ENCODE_NO_FLAGS );
-
-        if (DRM_FAILED(dr)) {
-            PR_LOG(PR_LOG_DEBUG, "DRM_B64_EncodeW failed: 0x%X - %s",dr,DRM_ERR_NAME(dr));
-            continue;
-        }
-
-        /* Convert LID to string */
-        dr = DRM_B64_EncodeW(
-            (DRM_BYTE*)&pair.second,
-            sizeof( DRM_ID ),
-            (DRM_WCHAR*)dstrLID.pwszString,
-            &dstrKID.cchString,
-            DRM_BASE64_ENCODE_NO_FLAGS );
+            DRM_BASE64_ENCODE_NO_FLAGS);
 
         if (DRM_FAILED(dr)) {
             PR_LOG(PR_LOG_DEBUG, "DRM_B64_EncodeW failed: 0x%X - %s",dr,DRM_ERR_NAME(dr));
@@ -1266,14 +1296,13 @@ void MediaKeySession::DeleteTemporaryPersistentLicenses() {
         dr = Drm_StoreMgmt_DeleteLicenses(
             m_poAppContext,
             &dstrKID,
-            &dstrLID,
+            nullptr,
             &cLicDeleted);
-
+        PR_LOG(PR_LOG_DEBUG, "Number of licenses removed :%d", cLicDeleted);
     }
 
 ErrorExit:
     SAFE_OEM_FREE( dstrKID.pwszString );
-    SAFE_OEM_FREE( dstrLID.pwszString );
     if ( DRM_FAILED( dr ) ){
         PR_LOG(PR_LOG_ERROR, "failed: 0x%X - %s",dr,DRM_ERR_NAME(dr));
     } else {
@@ -1428,8 +1457,46 @@ ErrorExit:
 }
 
 CDMi_RESULT MediaKeySession::Remove(void) {
-  PR_LOG(PR_LOG_DEBUG, "Not implemented");
-  return CDMi_S_FALSE;
+    SafeCriticalSection systemLock(drmAppContextMutex_);
+    PR_LOG(PR_LOG_DEBUG, "entry RemovePersistentSessionRecord called for session %s", m_rgchSessionID);
+    RemovePersistentSessionRecord(m_rgchSessionID);
+    return CleanUpResources(true);
+}
+
+CDMi_RESULT MediaKeySession::CleanUpResources(bool forceRemove)
+{
+    if ( m_eKeyState != KEY_CLOSED ) {
+#ifdef USE_SVP
+        m_stSecureBuffInfo.bReleaseSecureMemRegion = true;
+        if(0 != svp_release_secure_buffers(m_pSVPContext, (void*)&m_stSecureBuffInfo, nullptr, nullptr, 0))
+        {
+            PR_LOG(PR_LOG_DEBUG, "svp_release_secure_buffers failed");
+        }
+        else {
+            m_stSecureBuffInfo.bCreateSecureMemRegion = false;
+            m_stSecureBuffInfo.SecureMemRegionSize = 0;
+        }
+        gst_svp_ext_free_context(m_pSVPContext);
+        m_pSVPContext = NULL;
+#endif
+
+        SAFE_OEM_FREE(m_pbChallenge);
+
+        SAFE_OEM_FREE(m_pchSilentURL);
+
+        CloseDecryptContexts();
+
+        DeleteInMemoryLicenses();
+
+        DeletePersistentLicenses(forceRemove);
+
+        mDrmHeader.clear();
+
+        SAFE_OEM_FREE(m_pdstrHeaderKIDs);
+
+        m_eKeyState = KEY_CLOSED;
+    }
+    return CDMi_SUCCESS;
 }
 
 /*Closes each DRM_DECRYPT_CONTEXT using Drm_Reader_Close()*/
@@ -1465,44 +1532,8 @@ void MediaKeySession::DeleteInMemoryLicenses()  {
 
 CDMi_RESULT MediaKeySession::Close(void) {
     PR_LOG(PR_LOG_DEBUG, "Entry m_eKeyState[%u]", m_eKeyState);
-
     SafeCriticalSection systemLock(drmAppContextMutex_);
-    if ( m_eKeyState != KEY_CLOSED ) {
-#ifdef USE_SVP
-        m_stSecureBuffInfo.bReleaseSecureMemRegion = true;
-        if(0 != svp_release_secure_buffers(m_pSVPContext, (void*)&m_stSecureBuffInfo, nullptr, nullptr, 0))
-        {
-            PR_LOG(PR_LOG_DEBUG, "svp_release_secure_buffers failed");
-        }
-        else {
-            m_stSecureBuffInfo.bCreateSecureMemRegion = false;
-            m_stSecureBuffInfo.SecureMemRegionSize = 0;
-        }
-        gst_svp_ext_free_context(m_pSVPContext);
-        m_pSVPContext = NULL;
-#endif
-
-        SAFE_OEM_FREE(m_pbChallenge);
-
-        SAFE_OEM_FREE(m_pchSilentURL);
-
-        CloseDecryptContexts();
-
-        DeleteInMemoryLicenses();
-
-        DeleteTemporaryPersistentLicenses();
-
-        mDrmHeader.clear();
-
-        SAFE_OEM_FREE(m_pbRevocationBuffer);
-
-        SAFE_OEM_FREE(m_pdstrHeaderKIDs);
-
-        m_eKeyState = KEY_CLOSED;
-    }
-
-    PR_LOG(PR_LOG_DEBUG, "exit");
-    return CDMi_SUCCESS;
+    return CleanUpResources(false);
 }
 
 CDMi_RESULT MediaKeySession::PlaybackStopped(void) {
@@ -1528,6 +1559,7 @@ const char* MediaKeySession::MapDrToKeyMessage( DRM_RESULT dr )
     case DRM_E_LICENSE_NOT_FOUND:
         return "LicenseNotFound";
     case DRM_E_LICENSE_EXPIRED:
+    case DRM_E_LICENSE_REALTIME_EXPIRED:
         return "LicenseExpired";
     default:
         return "KeyInternalError";
