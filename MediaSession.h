@@ -264,7 +264,7 @@ private:
     };
 public:
 
-    MediaKeySession(const uint8_t *f_pbInitData, uint32_t f_cbInitData, const uint8_t *f_pbCDMData, uint32_t f_cbCDMData, DRM_APP_CONTEXT *poAppContext, const std::string &keySystem);
+    MediaKeySession(const uint8_t *f_pbInitData, uint32_t f_cbInitData, const uint8_t *f_pbCDMData, uint32_t f_cbCDMData, DRM_APP_CONTEXT *poAppContext, const std::string &keySystem, const std::string &persistentSessionsLocation, std::map<std::string, std::string> &persistentSessionsMap, int32_t licenseType);
     ~MediaKeySession();
 
     bool playreadyGenerateKeyRequest();
@@ -348,21 +348,19 @@ private:
     IMediaKeySessionCallback *m_piCallback;
 
     std::vector<uint8_t> mDrmHeader;
-    uint32_t mSessionId;
     PlayLevels levels_;
     bool mInitiateChallengeGeneration;
     DRM_DWORD m_cHeaderKIDs;
     DRM_CONST_STRING *m_pdstrHeaderKIDs;
     eDRM_HEADER_VERSION m_eHeaderVersion;
     DRM_ID m_oBatchID;
-    std::vector<std::pair<DRM_ID, DRM_ID>> m_oPersistentLicenses;
+    std::vector<std::vector<uint8_t>> m_oPersistentLicenses;
     DECRYPT_CONTEXT m_currentDecryptContext;
     SecureBufferInfo m_stSecureBuffInfo = {0};
 #ifdef USE_SVP
     void* m_pSVPContext;
     unsigned int m_rpcID;
 #endif
-    CDMi_RESULT PersistentLicenseCheck();
     DRM_RESULT ProcessLicenseResponse(
                             DRM_PROCESS_LIC_RESPONSE_FLAG    f_eResponseFlag,
                     const   DRM_BYTE                        *f_pbResponse,
@@ -386,7 +384,11 @@ private:
     void CloseDecryptContexts();
     void DeleteInMemoryLicenses();
     void SaveTemporaryPersistentLicenses(const DRM_LICENSE_RESPONSE* f_poLicenseResponse);
-    void DeleteTemporaryPersistentLicenses();
+    void DeletePersistentLicenses(bool forceRemove);
+    bool AppendPersistentSessionRecord(const std::string &sessionId, const std::string &header);
+    void RemovePersistentSessionRecord(const std::string &sessionId);
+    std::string GetHeaderBySessionId(const std::string &sessionId);
+    DRM_RESULT BindKeyDecryptContext(KeyId &keyId, DRM_DWORD cAcks, bool &fatal);
     const char* printGuid(KeyId &keyId);
     const char* printUuid(KeyId &keyId);    
 
@@ -396,6 +398,9 @@ protected:
     DRM_BYTE *m_pbPROpaqueBuf;
     DRM_DWORD m_cbPROpaqueBuf;
     std::string m_keySystem;
+    std::string m_persistentSessionsLocation;
+    std::map<std::string, std::string> &m_persistentSessionsMap;
+    int32_t m_licenseType;
     bool m_decryptInited;
     bool m_bDRMInitializedLocally;
 };
