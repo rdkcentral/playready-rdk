@@ -350,10 +350,6 @@ private:
     std::vector<uint8_t> mDrmHeader;
     uint32_t mSessionId;
     PlayLevels levels_;
-    bool mInitiateChallengeGeneration;
-    DRM_DWORD m_cHeaderKIDs;
-    DRM_CONST_STRING *m_pdstrHeaderKIDs;
-    eDRM_HEADER_VERSION m_eHeaderVersion;
     DRM_ID m_oBatchID;
     std::vector<std::pair<DRM_ID, DRM_ID>> m_oPersistentLicenses;
     DECRYPT_CONTEXT m_currentDecryptContext;
@@ -362,7 +358,6 @@ private:
     void* m_pSVPContext;
     unsigned int m_rpcID;
 #endif
-    CDMi_RESULT PersistentLicenseCheck();
     DRM_RESULT ProcessLicenseResponse(
                             DRM_PROCESS_LIC_RESPONSE_FLAG    f_eResponseFlag,
                     const   DRM_BYTE                        *f_pbResponse,
